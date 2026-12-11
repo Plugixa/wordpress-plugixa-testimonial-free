@@ -88,16 +88,15 @@ class Shortcodes {
             if ($all_numeric) {
                 $config['categories'] = array_map('intval', $cat_parts);
             } else {
-                // Lookup category IDs by name
+                // Lookup category IDs by name or slug
                 global $wpdb;
                 $cat_table = $wpdb->prefix . 'plugixatestimonial_categories';
-                // FIND_IN_SET keeps the placeholder count fixed at one, so the query
-                // text is a constant literal for any number of names. The attribute was
-                // itself comma-split above, so a name containing a comma is unreachable
-                // through this path either way -- the two forms are equivalent here.
+                $cat_list  = implode(',', $cat_parts);
+                // FIND_IN_SET keeps the placeholder count fixed, so the query text is a
+                // constant literal for any number of names/slugs.
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom plugin table; WordPress core has no API for it. The table name is bound as an identifier with %i and every value through prepare(). Object-cache invalidation for these tables is centralised on the REST lifecycle (see PlugixaTestimonial\Core\Cache::register()); admin CRUD reads are intentionally uncached so an editor always sees the row they just wrote.
                 $cat_ids = $wpdb->get_col(
-                    $wpdb->prepare("SELECT id FROM %i WHERE FIND_IN_SET(name, %s)", $cat_table, implode(',', $cat_parts))
+                    $wpdb->prepare("SELECT id FROM %i WHERE FIND_IN_SET(name, %s) OR FIND_IN_SET(slug, %s)", $cat_table, $cat_list, $cat_list)
                 );
                 $config['categories'] = array_map('intval', $cat_ids);
             }
@@ -124,7 +123,7 @@ class Shortcodes {
             $config['paginationEnabled'] = filter_var($atts['pagination'], FILTER_VALIDATE_BOOLEAN);
         }
         if ($atts['pagination_style'] !== '') {
-            $config['paginationStyle'] = sanitize_key($atts['pagination_style']);
+            $config['paginationStyle'] = self::normalize_pagination_style((string) $atts['pagination_style']);
         }
         if ((int) $atts['per_page'] > 0) {
             $config['perPage'] = (int) $atts['per_page'];
@@ -190,8 +189,9 @@ class Shortcodes {
             'showCustomFields' => true,
             'showVideo'        => true,
         ];
-        $shortcode_display = $config['display'] ?? $display_defaults;
-        $view_config['display'] = array_merge($display_defaults, $shortcode_display);
+        $view_display = is_array($view_config['display'] ?? null) ? $view_config['display'] : [];
+        $shortcode_display = is_array($config['display'] ?? null) ? $config['display'] : [];
+        $view_config['display'] = array_merge($display_defaults, $view_display, $shortcode_display);
 
         // Allow direct shortcode attribute overrides (show_* attributes)
         $display_attr_map = [
@@ -209,55 +209,25 @@ class Shortcodes {
             }
         }
 
-        // Resolve dark mode: shortcode overrides view
-        $dark_mode_setting = $config['darkMode'] ?? 'disabled';
-        $view_dark_mode = $view_config['darkMode'] ?? [];
-
-        // Default dark colors (used when view has no dark mode colors saved)
-        $dark_color_defaults = [
-            'containerBg'   => '#1a1a2e',
-            'cardBg'        => '#1d2327',
-            'textColor'     => '#e0e0e0',
-            'nameColor'     => '#ffffff',
-            'roleColor'     => '#9ca3af',
-            'starColor'     => '#f59e0b',
-            'starEmptyColor'=> '#4b5563',
-            'borderColor'   => '#404040',
-            'quoteColor'    => '#4b5563',
-        ];
-
-        $dark_mode_container_bg = '';
-
-        // Dark mode category color defaults
-        $dark_cat_defaults = [
-            'backgroundColor'            => '#374151',
-            'textColor'                  => '#e5e7eb',
-            'activeBackgroundColor'      => '#3b82f6',
-            'activeTextColor'            => '#ffffff',
-            'borderColor'                => '#4b5563',
-            'descriptionColor'           => '#9ca3af',
-            'descriptionBackgroundColor' => '#1f2937',
-            'descriptionBorderColor'     => '#3b82f6',
-        ];
-
-        // For 'enabled', swap view colors to dark mode colors
-        if ($dark_mode_setting === 'enabled') {
-            $dm = array_merge($dark_color_defaults, $view_dark_mode);
-            $dark_mode_container_bg = $dm['containerBg'];
-            $view_config['colors'] = [
-                'cardBg'         => $dm['cardBg'],
-                'textColor'      => $dm['textColor'],
-                'nameColor'      => $dm['nameColor'],
-                'roleColor'      => $dm['roleColor'],
-                'starColor'      => $dm['starColor'],
-                'starEmptyColor' => $dm['starEmptyColor'],
-                'borderColor'    => $dm['borderColor'],
-                'quoteColor'     => $dm['quoteColor'],
-            ];
-            // Override category colors with dark mode values
-            $dm_cats = array_merge($dark_cat_defaults, $view_dark_mode['categories'] ?? []);
-            $view_config['categories']['colors'] = $dm_cats;
+        // Resolve dark mode: shortcode/attribute overrides view; default 'from_view' inherits
+        // view darkMode.enabled or falls back to 'auto' (host theme + prefers-color-scheme).
+        $raw_dark_mode = sanitize_key((string) ($config['darkMode'] ?? 'from_view'));
+        if ($raw_dark_mode === '' || $raw_dark_mode === 'from_view') {
+            $dark_mode_setting = !empty($view_config['darkMode']['enabled']) ? 'enabled' : 'auto';
+        } elseif (in_array($raw_dark_mode, ['enabled', 'disabled', 'auto'], true)) {
+            $dark_mode_setting = $raw_dark_mode;
+        } else {
+            $dark_mode_setting = 'auto';
         }
+
+        $dark_mode_attr_val = match ($dark_mode_setting) {
+            'enabled'  => 'true',
+            'disabled' => 'false',
+            default    => 'auto',
+        };
+        $dark_mode_attrs = ' data-dark-mode="' . esc_attr($dark_mode_attr_val) . '"'
+            . ' data-dark-mode-mode="' . esc_attr($dark_mode_setting) . '"'
+            . ($dark_mode_setting === 'enabled' ? ' data-dark-mode-forced="true"' : '');
 
         // A layout this build does not have (one an extension provided) falls
         // back to grid rather than to an empty page.
@@ -277,7 +247,7 @@ class Shortcodes {
         // Resolve pagination config
         $pagination_view = $view_config['pagination'] ?? [];
         $pagination_enabled = false;
-        $pagination_style = $pagination_view['style'] ?? 'numbers';
+        $pagination_style = self::normalize_pagination_style((string) ($pagination_view['style'] ?? 'numbers'));
         $per_page = (int) ($pagination_view['perPage'] ?? 8);
         $pagination_alignment = $pagination_view['alignment'] ?? 'center';
         $load_more_label = __('Load More', 'plugixa-testimonial');
@@ -290,7 +260,7 @@ class Shortcodes {
         }
 
         if (!empty($config['paginationStyle'])) {
-            $pagination_style = $config['paginationStyle'];
+            $pagination_style = self::normalize_pagination_style((string) $config['paginationStyle']);
         }
         if (!empty($config['perPage'])) {
             $per_page = (int) $config['perPage'];
@@ -299,8 +269,10 @@ class Shortcodes {
             $load_more_label = $config['loadMoreLabel'];
         }
 
-        // Slider layout does not use pagination
-        if ($layout_style === 'slider') {
+        // Standalone layouts manage their own presentation without pagination, category nav, or rating filter
+        $standalone_layouts = (array) apply_filters('plugixatestimonial_standalone_layouts', ['slider']);
+        $is_standalone_layout = in_array($layout_style, $standalone_layouts, true);
+        if ($is_standalone_layout) {
             $pagination_enabled = false;
         }
 
@@ -310,8 +282,11 @@ class Shortcodes {
         $testimonials = $this->get_testimonials($config);
         $all_testimonials = $testimonials;
 
+        $css_vars = $this->build_css_vars($view_config);
+
         if (empty($testimonials)) {
-            return '<div class="pxt-custom-testimonial-root"><div class="pxt-custom-empty"><p>' . esc_html__('No testimonials found.', 'plugixa-testimonial') . '</p></div></div>';
+            $empty_html = '<div class="pxt-custom-testimonial-root"' . $dark_mode_attrs . ' style="' . esc_attr($css_vars) . '"><div class="pxt-custom-empty"><p>' . esc_html__('No testimonials found.', 'plugixa-testimonial') . '</p></div></div>';
+            return wp_kses($empty_html, \PlugixaTestimonial\Core\Kses::allowed_html());
         }
 
         // Calculate pagination
@@ -327,11 +302,10 @@ class Shortcodes {
         static $instance_counter = 0;
         $instance_counter++;
         $instance_id = 'pxt-' . uniqid();
-        $css_vars = $this->build_css_vars($view_config);
         $this->enqueue_google_fonts($view_config);
 
         // Build output
-        // Build slim carousel config for slider JS (layout props only)
+        // Build slim carousel / layout config for JS
         $carousel_attr = '';
         if ($layout_style === 'slider') {
             $carousel_config = $view_config['layout'] ?? [];
@@ -339,6 +313,11 @@ class Shortcodes {
                 $carousel_config['spaceBetween'] = $view_config['spacing']['gap'];
             }
             $carousel_attr = ' data-pxt-carousel-config="' . esc_attr(wp_json_encode($carousel_config)) . '"';
+        }
+        $layout_config_attr = '';
+        $js_config_layouts = (array) apply_filters('plugixatestimonial_layout_js_config', []);
+        if (in_array($layout_style, $js_config_layouts, true)) {
+            $layout_config_attr = ' data-pxt-layout-config="' . esc_attr(wp_json_encode($view_config['layout'] ?? [])) . '"';
         }
 
         // Build pagination data attribute
@@ -354,22 +333,24 @@ class Shortcodes {
                 'alignment'      => $pagination_alignment,
                 'loadMoreLabel'  => $load_more_label,
                 'shortcodeId'    => $shortcode_id,
+                'viewId'         => $view_id,
+                'categories'     => $config['categories'] ?? [],
+                'limit'          => (int) ($config['limit'] ?? -1),
+                'orderby'        => (string) ($config['orderby'] ?? 'display_order'),
+                'order'          => (string) ($config['order'] ?? 'ASC'),
+                'featuredOnly'   => !empty($config['featured_only']),
+                'minRating'      => (int) ($config['min_rating'] ?? 0),
                 'restUrl'        => esc_url_raw(rest_url('plugixatestimonial/v1/frontend/testimonials/page')),
                 'nonce'          => self::public_rest_nonce(),
             ];
             $pagination_attr = ' data-pxt-pagination="' . esc_attr(wp_json_encode($pagination_data)) . '"';
         }
 
-        // Build dark mode inline style additions
-        $dark_mode_style = '';
-        if ($dark_mode_setting === 'enabled' && $dark_mode_container_bg) {
-            // Through a variable: wp_kses() drops an rgba() given to background-color directly.
-            $dark_mode_style = '--pxt-dark-container-bg:' . $dark_mode_container_bg . ';background-color:var(--pxt-dark-container-bg);';
-        }
-
         $output = '<div id="' . esc_attr($instance_id) . '" class="pxt-custom-testimonial-root"'
-            . ' style="' . esc_attr($dark_mode_style . $css_vars) . '"'
+            . $dark_mode_attrs
+            . ' style="' . esc_attr($css_vars) . '"'
             . $carousel_attr
+            . $layout_config_attr
             . $pagination_attr
             . '>';
 
@@ -381,11 +362,11 @@ class Shortcodes {
         $cat_show_desc = !empty($cat_config['showCategoryDescription']);
         $category_filter_html = '';
 
-        // Slider layout does not use category nav
-        if ($cat_display_style !== 'none' && $layout_style !== 'slider') {
+        // Standalone layouts do not use category nav
+        if ($cat_display_style !== 'none' && !$is_standalone_layout) {
             $nav_categories = $this->get_categories_for_testimonials($all_testimonials);
             if (!empty($nav_categories)) {
-                $category_filter_html = $this->build_category_nav_html($cat_display_style, $nav_categories, $cat_show_desc);
+                $category_filter_html = $this->build_category_nav_html($cat_display_style, $nav_categories, $cat_show_desc, $instance_id);
             }
         }
 
@@ -395,10 +376,10 @@ class Shortcodes {
         $rating_filter_behavior = $rating_filter_config['behavior'] ?? 'min';
         $rating_filter_html = '';
 
-        if ($rating_filter_style !== 'none' && $layout_style !== 'slider') {
+        if ($rating_filter_style !== 'none' && !$is_standalone_layout) {
             $unique_ratings = $this->get_ratings_for_testimonials($all_testimonials);
             if (!empty($unique_ratings)) {
-                $rating_filter_html = $this->build_rating_filter_nav_html($rating_filter_style, $unique_ratings, $rating_filter_behavior);
+                $rating_filter_html = $this->build_rating_filter_nav_html($rating_filter_style, $unique_ratings, $rating_filter_behavior, $instance_id);
             }
         }
 
@@ -440,46 +421,6 @@ class Shortcodes {
 
         $output .= '</div>';
 
-        // For 'auto' mode, the @media (prefers-color-scheme: dark) overrides go through
-        // wp_add_inline_style() rather than a <style> block concatenated into the
-        // shortcode return value: markup returned from a shortcode is late-escaped with
-        // wp_kses() below, and the allowlist deliberately carries no <style> element.
-        if ($dark_mode_setting === 'auto') {
-            $dm = array_merge($dark_color_defaults, $view_dark_mode);
-            $dm_cats = array_merge($dark_cat_defaults, $view_dark_mode['categories'] ?? []);
-
-            $dark_declarations = [
-                'background-color'          => $dm['containerBg'],
-                '--pxt-card-bg'             => $dm['cardBg'],
-                '--pxt-text-color'          => $dm['textColor'],
-                '--pxt-name-color'          => $dm['nameColor'],
-                '--pxt-role-color'          => $dm['roleColor'],
-                '--pxt-star-color'          => $dm['starColor'],
-                '--pxt-star-empty-color'    => $dm['starEmptyColor'],
-                '--pxt-border-color'        => $dm['borderColor'],
-                '--pxt-quote-color'         => $dm['quoteColor'],
-                '--pxt-cat-bg'              => $dm_cats['backgroundColor'],
-                '--pxt-cat-text'            => $dm_cats['textColor'],
-                '--pxt-cat-active-bg'       => $dm_cats['activeBackgroundColor'],
-                '--pxt-cat-active-text'     => $dm_cats['activeTextColor'],
-                '--pxt-cat-border'          => $dm_cats['borderColor'],
-                '--pxt-cat-desc-color'      => $dm_cats['descriptionColor'],
-                '--pxt-cat-desc-bg'         => $dm_cats['descriptionBackgroundColor'],
-                '--pxt-cat-desc-border'     => $dm_cats['descriptionBorderColor'],
-            ];
-
-            $dark_css = '';
-            foreach ($dark_declarations as $prop => $value) {
-                $dark_css .= $prop . ':' . self::sanitize_css_value((string) $value) . ';';
-            }
-
-            self::enqueue_base_assets();
-            wp_add_inline_style(
-                self::FRONTEND_HANDLE,
-                '@media(prefers-color-scheme:dark){#' . self::sanitize_css_value($instance_id) . '{' . $dark_css . '}}'
-            );
-        }
-
         $settings = get_option('plugixatestimonial_settings', []);
 
         // Schema (JSON-LD). The payload is queued and printed on wp_footer through
@@ -508,24 +449,6 @@ class Shortcodes {
      */
     public static function public_rest_nonce(): string {
         return is_user_logged_in() ? wp_create_nonce('wp_rest') : '';
-    }
-
-    /**
-     * Strip anything that could break out of a CSS declaration.
-     *
-     * Values reach here from the view builder (admin-authored colours, lengths and
-     * font stacks), but they are still untrusted input as far as the stylesheet is
-     * concerned: a stray `;` or `}` would let one value inject an unrelated rule.
-     *
-     * @param string $value Raw declaration value.
-     * @return string Value safe to interpolate into a stylesheet.
-     */
-    private static function sanitize_css_value(string $value): string {
-        $value = wp_strip_all_tags($value);
-        // Drop declaration/rule terminators, at-rule and function escapes.
-        $value = preg_replace('/[;{}<>"\'\\\\]/', '', $value);
-        $value = preg_replace('/(url|expression|javascript|behavior|@import)\s*[:(]/i', '', $value);
-        return trim((string) $value);
     }
 
     /**
@@ -589,14 +512,14 @@ class Shortcodes {
         $slides = $layout['slidesPerView'] ?? ['desktop' => 3, 'tablet' => 2, 'mobile' => 1];
 
         $vars = [
-            '--pxt-card-bg'           => $colors['cardBg'] ?? '#ffffff',
-            '--pxt-text-color'        => $colors['textColor'] ?? '#1d2327',
-            '--pxt-name-color'        => $colors['nameColor'] ?? '#1d2327',
-            '--pxt-role-color'        => $colors['roleColor'] ?? '#646970',
-            '--pxt-star-color'        => $colors['starColor'] ?? '#f59e0b',
-            '--pxt-star-empty-color'  => $colors['starEmptyColor'] ?? '#d1d5db',
-            '--pxt-border-color'      => $colors['borderColor'] ?? '#e5e7eb',
-            '--pxt-quote-color'       => $colors['quoteColor'] ?? '#e5e7eb',
+            '--pxt-light-card-bg'           => $colors['cardBg'] ?? '#ffffff',
+            '--pxt-light-text-color'        => $colors['textColor'] ?? '#1d2327',
+            '--pxt-light-name-color'        => $colors['nameColor'] ?? '#1d2327',
+            '--pxt-light-role-color'        => $colors['roleColor'] ?? '#646970',
+            '--pxt-light-star-color'        => $colors['starColor'] ?? '#f59e0b',
+            '--pxt-light-star-empty-color'  => $colors['starEmptyColor'] ?? '#d1d5db',
+            '--pxt-light-border-color'      => $colors['borderColor'] ?? '#e5e7eb',
+            '--pxt-light-quote-color'       => $colors['quoteColor'] ?? '#e5e7eb',
             '--pxt-text-font-size'    => ($typography['textFontSize'] ?? 14) . 'px',
             '--pxt-name-font-size'    => ($typography['nameFontSize'] ?? 16) . 'px',
             '--pxt-name-font-weight'  => (string) ($typography['nameFontWeight'] ?? 600),
@@ -626,6 +549,30 @@ class Shortcodes {
             '--pxt-photo-fallback-text' => $photo['fallbackTextColor'] ?? '#6b7280',
         ];
 
+        // Dark mode colour tokens (--pxt-dark-*), remapped via CSS under [data-dark-mode="true"] / host dark
+        $view_dark_mode = is_array($view_config['darkMode'] ?? null) ? $view_config['darkMode'] : [];
+        $dark_color_defaults = [
+            'containerBg'    => '#1a1a2e',
+            'cardBg'         => '#1d2327',
+            'textColor'      => '#e0e0e0',
+            'nameColor'      => '#ffffff',
+            'roleColor'      => '#9ca3af',
+            'starColor'      => '#f59e0b',
+            'starEmptyColor' => '#4b5563',
+            'borderColor'    => '#404040',
+            'quoteColor'     => '#4b5563',
+        ];
+        $dm = array_merge($dark_color_defaults, $view_dark_mode);
+        $vars['--pxt-dark-container-bg']     = $dm['containerBg'];
+        $vars['--pxt-dark-card-bg']          = $dm['cardBg'];
+        $vars['--pxt-dark-text-color']       = $dm['textColor'];
+        $vars['--pxt-dark-name-color']       = $dm['nameColor'];
+        $vars['--pxt-dark-role-color']       = $dm['roleColor'];
+        $vars['--pxt-dark-star-color']       = $dm['starColor'];
+        $vars['--pxt-dark-star-empty-color'] = $dm['starEmptyColor'];
+        $vars['--pxt-dark-border-color']     = $dm['borderColor'];
+        $vars['--pxt-dark-quote-color']      = $dm['quoteColor'];
+
         // Category navigation CSS vars
         $categories = $view_config['categories'] ?? [];
         $cat_colors = $categories['colors'] ?? [];
@@ -633,14 +580,35 @@ class Shortcodes {
         $cat_spacing = $categories['spacing'] ?? [];
         $cat_border = $categories['border'] ?? [];
 
-        $vars['--pxt-cat-bg']              = $cat_colors['backgroundColor'] ?? '#ffffff';
-        $vars['--pxt-cat-text']            = $cat_colors['textColor'] ?? '#1d2327';
-        $vars['--pxt-cat-active-bg']       = $cat_colors['activeBackgroundColor'] ?? '#2271b1';
-        $vars['--pxt-cat-active-text']     = $cat_colors['activeTextColor'] ?? '#ffffff';
-        $vars['--pxt-cat-border']          = $cat_colors['borderColor'] ?? '#c3c4c7';
-        $vars['--pxt-cat-desc-color']      = $cat_colors['descriptionColor'] ?? '#6b7280';
-        $vars['--pxt-cat-desc-bg']         = $cat_colors['descriptionBackgroundColor'] ?? '#f8fafc';
-        $vars['--pxt-cat-desc-border']     = $cat_colors['descriptionBorderColor'] ?? '#2271b1';
+        $vars['--pxt-light-cat-bg']              = $cat_colors['backgroundColor'] ?? '#ffffff';
+        $vars['--pxt-light-cat-text']            = $cat_colors['textColor'] ?? '#1d2327';
+        $vars['--pxt-light-cat-active-bg']       = $cat_colors['activeBackgroundColor'] ?? '#2271b1';
+        $vars['--pxt-light-cat-active-text']     = $cat_colors['activeTextColor'] ?? '#ffffff';
+        $vars['--pxt-light-cat-border']          = $cat_colors['borderColor'] ?? '#c3c4c7';
+        $vars['--pxt-light-cat-desc-color']      = $cat_colors['descriptionColor'] ?? '#6b7280';
+        $vars['--pxt-light-cat-desc-bg']         = $cat_colors['descriptionBackgroundColor'] ?? '#f8fafc';
+        $vars['--pxt-light-cat-desc-border']     = $cat_colors['descriptionBorderColor'] ?? '#2271b1';
+
+        $dark_cat_defaults = [
+            'backgroundColor'            => '#374151',
+            'textColor'                  => '#e5e7eb',
+            'activeBackgroundColor'      => '#3b82f6',
+            'activeTextColor'            => '#ffffff',
+            'borderColor'                => '#4b5563',
+            'descriptionColor'           => '#9ca3af',
+            'descriptionBackgroundColor' => '#1f2937',
+            'descriptionBorderColor'     => '#3b82f6',
+        ];
+        $dm_cats = array_merge($dark_cat_defaults, is_array($view_dark_mode['categories'] ?? null) ? $view_dark_mode['categories'] : []);
+        $vars['--pxt-dark-cat-bg']               = $dm_cats['backgroundColor'];
+        $vars['--pxt-dark-cat-text']             = $dm_cats['textColor'];
+        $vars['--pxt-dark-cat-active-bg']        = $dm_cats['activeBackgroundColor'];
+        $vars['--pxt-dark-cat-active-text']      = $dm_cats['activeTextColor'];
+        $vars['--pxt-dark-cat-border']           = $dm_cats['borderColor'];
+        $vars['--pxt-dark-cat-desc-color']       = $dm_cats['descriptionColor'];
+        $vars['--pxt-dark-cat-desc-bg']          = $dm_cats['descriptionBackgroundColor'];
+        $vars['--pxt-dark-cat-desc-border']      = $dm_cats['descriptionBorderColor'];
+
         $vars['--pxt-cat-font-size']       = ($cat_typo['fontSize'] ?? 14) . 'px';
         $vars['--pxt-cat-font-weight']     = (string) ($cat_typo['fontWeight'] ?? 500);
         $vars['--pxt-cat-font-family']     = $cat_typo['fontFamily'] ?? 'inherit';
@@ -649,28 +617,41 @@ class Shortcodes {
         $vars['--pxt-cat-border-width']    = ($cat_border['width'] ?? 1) . 'px';
         $vars['--pxt-cat-border-radius']   = ($cat_border['radius'] ?? 4) . 'px';
 
-        // Pagination CSS vars
+        // Pagination CSS vars (Light + Dark)
         $pagination = $view_config['pagination'] ?? [];
-        if (!empty($pagination)) {
-            $numbers = $pagination['numbers'] ?? [];
-            $load_more = $pagination['loadMore'] ?? [];
-            $infinite = $pagination['infiniteScroll'] ?? [];
+        $numbers = is_array($pagination['numbers'] ?? null) ? $pagination['numbers'] : [];
+        $load_more = is_array($pagination['loadMore'] ?? null) ? $pagination['loadMore'] : [];
+        $infinite = is_array($pagination['infiniteScroll'] ?? null) ? $pagination['infiniteScroll'] : [];
 
-            $vars['--pxt-pagination-bg']             = $numbers['bg'] ?? '#ffffff';
-            $vars['--pxt-pagination-text']           = $numbers['text'] ?? '#1d2327';
-            $vars['--pxt-pagination-border']         = $numbers['border'] ?? '#c3c4c7';
-            $vars['--pxt-pagination-active-bg']      = $numbers['activeBg'] ?? '#2271b1';
-            $vars['--pxt-pagination-active-text']    = $numbers['activeText'] ?? '#ffffff';
-            $vars['--pxt-pagination-active-border']  = $numbers['activeBorder'] ?? '#2271b1';
-            $vars['--pxt-pagination-loadmore-bg']    = $load_more['bg'] ?? '#2271b1';
-            $vars['--pxt-pagination-loadmore-text']  = $load_more['text'] ?? '#ffffff';
-            $vars['--pxt-pagination-loadmore-border']= $load_more['border'] ?? '#2271b1';
-            $vars['--pxt-pagination-loadmore-hover-bg']    = $load_more['hoverBg'] ?? '#135e96';
-            $vars['--pxt-pagination-loadmore-hover-text']  = $load_more['hoverText'] ?? '#ffffff';
-            $vars['--pxt-pagination-loadmore-hover-border']= $load_more['hoverBorder'] ?? '#135e96';
-            $vars['--pxt-pagination-spinner-color']  = $infinite['spinnerColor'] ?? '#2271b1';
-            $vars['--pxt-pagination-scroll-text']    = $infinite['textColor'] ?? '#646970';
-        }
+        $vars['--pxt-light-pagination-bg']                  = $numbers['bg'] ?? '#ffffff';
+        $vars['--pxt-light-pagination-text']                = $numbers['text'] ?? '#1d2327';
+        $vars['--pxt-light-pagination-border']              = $numbers['border'] ?? '#c3c4c7';
+        $vars['--pxt-light-pagination-active-bg']           = $numbers['activeBg'] ?? '#2271b1';
+        $vars['--pxt-light-pagination-active-text']         = $numbers['activeText'] ?? '#ffffff';
+        $vars['--pxt-light-pagination-active-border']       = $numbers['activeBorder'] ?? '#2271b1';
+        $vars['--pxt-light-pagination-loadmore-bg']         = $load_more['bg'] ?? '#2271b1';
+        $vars['--pxt-light-pagination-loadmore-text']       = $load_more['text'] ?? '#ffffff';
+        $vars['--pxt-light-pagination-loadmore-border']     = $load_more['border'] ?? '#2271b1';
+        $vars['--pxt-light-pagination-loadmore-hover-bg']   = $load_more['hoverBg'] ?? '#135e96';
+        $vars['--pxt-light-pagination-loadmore-hover-text'] = $load_more['hoverText'] ?? '#ffffff';
+        $vars['--pxt-light-pagination-loadmore-hover-border'] = $load_more['hoverBorder'] ?? '#135e96';
+        $vars['--pxt-light-pagination-spinner-color']       = $infinite['spinnerColor'] ?? '#2271b1';
+        $vars['--pxt-light-pagination-scroll-text']         = $infinite['textColor'] ?? '#646970';
+
+        $vars['--pxt-dark-pagination-bg']                   = '#1f2937';
+        $vars['--pxt-dark-pagination-text']                 = '#e5e7eb';
+        $vars['--pxt-dark-pagination-border']               = '#374151';
+        $vars['--pxt-dark-pagination-active-bg']            = '#3b82f6';
+        $vars['--pxt-dark-pagination-active-text']          = '#ffffff';
+        $vars['--pxt-dark-pagination-active-border']        = '#3b82f6';
+        $vars['--pxt-dark-pagination-loadmore-bg']          = '#3b82f6';
+        $vars['--pxt-dark-pagination-loadmore-text']        = '#ffffff';
+        $vars['--pxt-dark-pagination-loadmore-border']      = '#3b82f6';
+        $vars['--pxt-dark-pagination-loadmore-hover-bg']    = '#2563eb';
+        $vars['--pxt-dark-pagination-loadmore-hover-text']  = '#ffffff';
+        $vars['--pxt-dark-pagination-loadmore-hover-border']= '#2563eb';
+        $vars['--pxt-dark-pagination-spinner-color']        = '#60a5fa';
+        $vars['--pxt-dark-pagination-scroll-text']          = '#9ca3af';
 
         $parts = [];
         foreach ($vars as $prop => $value) {
@@ -755,9 +736,10 @@ class Shortcodes {
      * @param string $display_style tabs|pills|dropdown|sidebar
      * @param array  $categories    Array of category rows with id, name, description
      * @param bool   $show_desc     Whether to show category descriptions
+     * @param string $instance_id   Unique container ID for accessible form IDs
      * @return string HTML string
      */
-    private function build_category_nav_html(string $display_style, array $categories, bool $show_desc): string {
+    private function build_category_nav_html(string $display_style, array $categories, bool $show_desc, string $instance_id = 'pxt'): string {
         if (empty($categories) || $display_style === 'none') {
             return '';
         }
@@ -766,8 +748,9 @@ class Shortcodes {
         $all_categories_label = esc_html__('All Categories', 'plugixa-testimonial');
 
         if ($display_style === 'dropdown') {
+            $select_id = $instance_id . '-category-filter';
             $html = '<div class="pxt-category-nav pxt-category-nav--dropdown">';
-            $html .= '<select class="pxt-category-select">';
+            $html .= '<select id="' . esc_attr($select_id) . '" name="pxt_category" class="pxt-category-select" aria-label="' . esc_attr__('Filter testimonials by category', 'plugixa-testimonial') . '">';
             $html .= '<option value="all">' . $all_categories_label . '</option>';
             foreach ($categories as $cat) {
                 $desc_attr = $show_desc && !empty($cat['description'])
@@ -857,7 +840,7 @@ class Shortcodes {
     /**
      * Build rating filter navigation HTML.
      */
-    private function build_rating_filter_nav_html(string $display_style, array $ratings, string $behavior): string {
+    private function build_rating_filter_nav_html(string $display_style, array $ratings, string $behavior, string $instance_id = 'pxt'): string {
         if (empty($ratings) || $display_style === 'none') {
             return '';
         }
@@ -874,8 +857,9 @@ class Shortcodes {
         };
 
         if ($display_style === 'dropdown') {
+            $select_id = $instance_id . '-rating-filter';
             $html = '<div class="pxt-rating-filter-nav pxt-rating-filter-nav--dropdown" data-pxt-rating-behavior="' . esc_attr($behavior) . '">';
-            $html .= '<select class="pxt-rating-filter-select">';
+            $html .= '<select id="' . esc_attr($select_id) . '" name="pxt_rating" class="pxt-rating-filter-select" aria-label="' . esc_attr__('Filter testimonials by rating', 'plugixa-testimonial') . '">';
             $html .= '<option value="all">' . $all_label . '</option>';
             foreach ($ratings as $r) {
                 $html .= '<option value="' . esc_attr($r) . '">' . esc_html($make_label($r)) . '</option>';
@@ -912,7 +896,11 @@ class Shortcodes {
         $output = '<div class="pxt-custom-card" data-pxt-rating="' . esc_attr((int) $testimonial['rating']) . '">';
 
         if ($photo_url) {
-            $output .= '<div class="pxt-custom-photo"><img src="' . esc_url($photo_url) . '" alt="' . esc_attr($testimonial['client_name']) . '" /></div>';
+            $photo_config = $view_config['photo'] ?? [];
+            $photo_dim = (($photo_config['sizeUnit'] ?? 'px') === 'px' && !empty($photo_config['size']))
+                ? max(16, (int) $photo_config['size'])
+                : 150;
+            $output .= '<div class="pxt-custom-photo"><img src="' . esc_url($photo_url) . '" alt="' . esc_attr($testimonial['client_name']) . '" width="' . esc_attr($photo_dim) . '" height="' . esc_attr($photo_dim) . '" loading="lazy" decoding="async" /></div>';
         }
 
         // Stars
@@ -1126,9 +1114,23 @@ class Shortcodes {
     }
 
     /**
+     * Normalize pagination style aliases (e.g. loadmore -> load_more, infinite -> infinite_scroll).
+     */
+    public static function normalize_pagination_style(string $style): string {
+        $style = sanitize_key($style);
+        return match ($style) {
+            'loadmore', 'load_more'       => 'load_more',
+            'infinite', 'infinite_scroll' => 'infinite_scroll',
+            'numbers'                     => 'numbers',
+            default                       => 'numbers',
+        };
+    }
+
+    /**
      * Render pagination HTML based on style
      */
     public function render_pagination_html(string $style, int $current_page, int $total_pages, string $alignment, string $load_more_label, array $view_config): string {
+        $style = self::normalize_pagination_style($style);
         $align_class = 'pxt-pagination--' . $alignment;
 
         if ($style === 'numbers') {
@@ -1185,19 +1187,13 @@ class Shortcodes {
     }
 
     /**
-     * Enqueue base frontend CSS and JS (no Swiper)
+     * Register base frontend CSS and JS (no Swiper, no enqueue).
      */
-    public static function enqueue_base_assets(): void {
-        static $enqueued = false;
-        if ($enqueued) {
-            return;
-        }
-        $enqueued = true;
-
+    public static function register_base_assets(): void {
         $css_file = PLUGIXA_TESTIMONIAL_PATH . 'assets/frontend/build/css/frontend.css';
-        if (file_exists($css_file)) {
-            wp_enqueue_style(
-                'plugixa-testimonial-frontend',
+        if (file_exists($css_file) && !wp_style_is(self::FRONTEND_HANDLE, 'registered')) {
+            wp_register_style(
+                self::FRONTEND_HANDLE,
                 PLUGIXA_TESTIMONIAL_URL . 'assets/frontend/build/css/frontend.css',
                 [],
                 PLUGIXA_TESTIMONIAL_VERSION . '.' . filemtime($css_file)
@@ -1205,9 +1201,9 @@ class Shortcodes {
         }
 
         $js_file = PLUGIXA_TESTIMONIAL_PATH . 'assets/frontend/js/testimonials.js';
-        if (file_exists($js_file)) {
-            wp_enqueue_script(
-                'plugixa-testimonial-frontend',
+        if (file_exists($js_file) && !wp_script_is(self::FRONTEND_HANDLE, 'registered')) {
+            wp_register_script(
+                self::FRONTEND_HANDLE,
                 PLUGIXA_TESTIMONIAL_URL . 'assets/frontend/js/testimonials.js',
                 [],
                 PLUGIXA_TESTIMONIAL_VERSION . '.' . filemtime($js_file),
@@ -1225,11 +1221,36 @@ class Shortcodes {
              */
             $plugixa_testimonial_vars = apply_filters('plugixatestimonial_frontend_vars', $plugixa_testimonial_vars);
 
-            wp_localize_script('plugixa-testimonial-frontend', 'plugixaTestimonialVars', $plugixa_testimonial_vars);
+            wp_localize_script(self::FRONTEND_HANDLE, 'plugixaTestimonialVars', $plugixa_testimonial_vars);
+        }
+
+        /** The base frontend assets are registered; an extension registers its own here. */
+        do_action('plugixatestimonial_register_frontend_assets');
+    }
+
+    /**
+     * Enqueue base frontend CSS and JS (no Swiper)
+     */
+    public static function enqueue_base_assets(): void {
+        self::register_base_assets();
+
+        if (wp_style_is(self::FRONTEND_HANDLE, 'registered')) {
+            wp_enqueue_style(self::FRONTEND_HANDLE);
+        }
+        if (wp_script_is(self::FRONTEND_HANDLE, 'registered')) {
+            wp_enqueue_script(self::FRONTEND_HANDLE);
         }
 
         /** The base frontend assets are queued; an extension adds its own here. */
         do_action('plugixatestimonial_enqueue_frontend_assets');
+    }
+
+    /**
+     * Register all frontend assets including Swiper (without enqueuing).
+     */
+    public static function register_frontend_assets(): void {
+        self::register_base_assets();
+        do_action('plugixatestimonial_register_layout_assets');
     }
 
     /**

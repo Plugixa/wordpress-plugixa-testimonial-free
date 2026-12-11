@@ -308,6 +308,23 @@ class TestimonialPagination {
       per_page: this.config.perPage,
     });
 
+    if (!this.config.shortcodeId) {
+      if (this.config.viewId) params.set('view_id', String(this.config.viewId));
+      if (Array.isArray(this.config.categories) && this.config.categories.length) {
+        params.set('categories', this.config.categories.join(','));
+      }
+      if (this.config.limit !== undefined && this.config.limit !== null) {
+        params.set('limit', String(this.config.limit));
+      }
+      if (this.config.orderby) params.set('orderby', String(this.config.orderby));
+      if (this.config.order) params.set('order', String(this.config.order));
+      if (this.config.featuredOnly) params.set('featured_only', '1');
+      if (this.config.minRating) params.set('min_rating', String(this.config.minRating));
+      if (this.config.style) params.set('pagination_style', String(this.config.style));
+      if (this.config.alignment) params.set('alignment', String(this.config.alignment));
+      if (this.config.loadMoreLabel) params.set('load_more_label', String(this.config.loadMoreLabel));
+    }
+
     const url = this.config.restUrl + '?' + params.toString();
 
     try {
@@ -328,6 +345,9 @@ class TestimonialPagination {
           const existingNav = this.container.querySelector('.pxt-pagination-numbers');
           if (existingNav && pagination_html) {
             existingNav.outerHTML = pagination_html;
+            this.container.querySelectorAll('.pxt-pagination-numbers button:not([type])').forEach((btn) => {
+              btn.setAttribute('type', 'button');
+            });
             // Re-bind events for new nav
             this.bindNumbersEvents();
           }
@@ -337,10 +357,10 @@ class TestimonialPagination {
           // Append mode for load_more and infinite_scroll
           const temp = document.createElement('div');
           temp.innerHTML = items_html;
-          // Extract inner items from the layout wrapper
-          const wrapper = temp.firstElementChild;
+          // Extract inner items from the layout wrapper (or explicit append target)
+          const wrapper = temp.querySelector('[data-pxt-append-target]') || temp.firstElementChild;
           if (wrapper) {
-            const existingWrapper = this.itemsContainer.firstElementChild;
+            const existingWrapper = this.itemsContainer.querySelector('[data-pxt-append-target]') || this.itemsContainer.firstElementChild;
             if (existingWrapper) {
               const newItems = [];
               while (wrapper.firstChild) {
@@ -377,10 +397,76 @@ class TestimonialPagination {
 }
 
 /**
- * Application orchestrator - initializes all components on DOMContentLoaded.
+ * Synchronises [data-dark-mode-mode="auto"] roots and forms with host theme signals
+ * (data-pxd-scheme, data-theme, data-color-scheme, .dark, color-scheme, prefers-color-scheme).
+ */
+class HostDarkModeSync {
+  constructor() {
+    this.observed = false;
+    this.mediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  }
+
+  isHostDark(el) {
+    const checkChain = [el, document.body, document.documentElement].filter(Boolean);
+    for (const node of checkChain) {
+      const scheme = node.getAttribute?.('data-pxd-scheme')
+        || node.getAttribute?.('data-theme')
+        || node.getAttribute?.('data-color-scheme');
+      if (scheme === 'dark') return true;
+      if (scheme === 'light') return false;
+      if (node.classList?.contains('dark')) return true;
+    }
+    const rootStyleScheme = getComputedStyle(document.documentElement).colorScheme;
+    if (rootStyleScheme === 'dark') return true;
+    if (rootStyleScheme === 'light') return false;
+    return Boolean(this.mediaQuery?.matches);
+  }
+
+  sync(scope = document) {
+    const targets = [];
+    if (scope && scope.nodeType === 1 && scope.matches?.('[data-dark-mode-mode="auto"]')) {
+      targets.push(scope);
+    }
+    scope?.querySelectorAll?.('[data-dark-mode-mode="auto"]').forEach((el) => targets.push(el));
+    targets.forEach((el) => {
+      el.setAttribute('data-dark-mode', this.isHostDark(el) ? 'true' : 'false');
+    });
+    this.observe();
+  }
+
+  observe() {
+    if (this.observed) return;
+    this.observed = true;
+
+    const handler = () => this.sync(document);
+    const observer = new MutationObserver(handler);
+    const opts = { attributes: true, attributeFilter: ['class', 'data-pxd-scheme', 'data-theme', 'data-color-scheme', 'style'] };
+    if (document.documentElement) observer.observe(document.documentElement, opts);
+    if (document.body) observer.observe(document.body, opts);
+    if (this.mediaQuery?.addEventListener) {
+      this.mediaQuery.addEventListener('change', handler);
+    }
+  }
+}
+
+/**
+ * Collect elements matching selector inside scope (including scope itself).
+ */
+function pxtQueryAll(scope, selector) {
+  const root = scope && scope.querySelectorAll ? scope : document;
+  const results = [];
+  if (root.nodeType === 1 && root.matches?.(selector)) {
+    results.push(root);
+  }
+  root.querySelectorAll(selector).forEach((el) => results.push(el));
+  return results;
+}
+
+/**
+ * Application orchestrator - initializes all components on DOM ready or editor re-render.
  *
  * Another script can add components by pushing
- * an object with init(app) and destroy(app) onto window.plugixaTestimonialExtensions
+ * an object with init(app, scope) and destroy(app) onto window.plugixaTestimonialExtensions
  * before DOMContentLoaded.
  */
 class TestimonialApp {
@@ -388,35 +474,43 @@ class TestimonialApp {
     this.paginations = [];
     this.categoryFilters = [];
     this.ratingFilters = [];
+    this.darkModeSync = new HostDarkModeSync();
   }
 
-  init() {
-    this.extensions().forEach((ext) => ext.init?.(this));
-    this.initPaginations();
-    this.initCategoryFilters();
-    this.initRatingFilters();
+  init(scope = document) {
+    this.darkModeSync.sync(scope);
+    this.extensions().forEach((ext) => ext.init?.(this, scope));
+    this.initPaginations(scope);
+    this.initCategoryFilters(scope);
+    this.initRatingFilters(scope);
+    pxtQueryAll(scope, '.pxt-custom-testimonial-root').forEach((container) => {
+      container.dataset.pxtInit = '1';
+    });
   }
 
   extensions() {
     return Array.isArray(window.plugixaTestimonialExtensions) ? window.plugixaTestimonialExtensions : [];
   }
 
-  initPaginations() {
-    document.querySelectorAll('.pxt-custom-testimonial-root[data-pxt-pagination]').forEach((container) => {
+  initPaginations(scope = document) {
+    pxtQueryAll(scope, '.pxt-custom-testimonial-root[data-pxt-pagination]').forEach((container) => {
+      if (container.dataset.pxtInit === '1') return;
       this.paginations.push(new TestimonialPagination(container));
     });
   }
 
-  initCategoryFilters() {
-    document.querySelectorAll('.pxt-custom-testimonial-root').forEach((container) => {
+  initCategoryFilters(scope = document) {
+    pxtQueryAll(scope, '.pxt-custom-testimonial-root').forEach((container) => {
+      if (container.dataset.pxtInit === '1') return;
       if (container.querySelector('.pxt-category-nav')) {
         this.categoryFilters.push(new TestimonialCategoryFilter(container));
       }
     });
   }
 
-  initRatingFilters() {
-    document.querySelectorAll('.pxt-custom-testimonial-root').forEach((container) => {
+  initRatingFilters(scope = document) {
+    pxtQueryAll(scope, '.pxt-custom-testimonial-root').forEach((container) => {
+      if (container.dataset.pxtInit === '1') return;
       if (container.querySelector('.pxt-rating-filter-nav')) {
         this.ratingFilters.push(new TestimonialRatingFilter(container));
       }
@@ -434,8 +528,16 @@ class TestimonialApp {
 
 window.plugixaTestimonialExtensions = window.plugixaTestimonialExtensions || [];
 
-// Initialize on DOM ready
-document.addEventListener('DOMContentLoaded', () => {
-  window.PlugixaTestimonialApp = new TestimonialApp();
+function bootPlugixaTestimonial() {
+  if (!window.PlugixaTestimonialApp) {
+    window.PlugixaTestimonialApp = new TestimonialApp();
+  }
   window.PlugixaTestimonialApp.init();
-});
+}
+
+// Initialize immediately if DOM is already ready (e.g. Gutenberg editor iframe), else on DOMContentLoaded
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootPlugixaTestimonial);
+} else {
+  bootPlugixaTestimonial();
+}

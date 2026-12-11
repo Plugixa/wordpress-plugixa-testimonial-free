@@ -320,10 +320,10 @@ class SettingsController extends RestController {
         /**
          * Settings-sanitize seam.
          *
-         * The premium overlay names a sanitizer for each settings key it owns. Only that
-         * map of callables passes through the hook - the request never does - and each
-         * value is sanitized here, as it is read. A key nobody registered is simply
-         * dropped, so a free build cannot store a credential it has no code to use.
+         * An extension names a sanitizer for each settings key it owns. Only that map of
+         * callables passes through the hook - the request never does - and each value is
+         * sanitized here, as it is read. A key nobody registered is never taken from the
+         * request, so a build cannot store a value it has no code to use.
          *
          * @param array<string, callable> $sanitizers Settings key => sanitizer callable.
          */
@@ -337,6 +337,19 @@ class SettingsController extends RestController {
             $settings[$key] = isset($input[$key])
                 ? call_user_func($sanitizer, $input[$key])
                 : ($current[$key] ?? '');
+        }
+
+        /*
+         * A stored key this build has no field for (written by an earlier version, or by a
+         * build with more features) is kept exactly as stored. The request cannot change it,
+         * and saving here must not erase it: 1.2.0 moved the form, notification, request and
+         * WooCommerce settings out, and a site that saves settings and later adds them back
+         * would otherwise find them reset.
+         */
+        foreach ((array) get_option('plugixatestimonial_settings', []) as $key => $value) {
+            if (is_string($key) && !array_key_exists($key, $settings)) {
+                $settings[$key] = $value;
+            }
         }
 
         return $settings;

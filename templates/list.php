@@ -27,6 +27,7 @@ $photo_position = $photo_config['position'] ?? 'inline';
 $photo_size_unit = $photo_config['sizeUnit'] ?? 'px';
 $is_side_position = in_array($photo_position, ['left', 'right'], true);
 $is_percent = $photo_size_unit === '%';
+$photo_dim = (!$is_percent && !empty($photo_config['size'])) ? max(16, (int) $photo_config['size']) : 150;
 // List layout uses flex row for inline position too (photo left of card content)
 $use_flex_card = $photo_position === 'inline' || $is_side_position;
 ?>
@@ -44,7 +45,7 @@ $use_flex_card = $photo_position === 'inline' || $is_side_position;
             $photo_classes = 'pxt-custom-photo' . ($is_percent ? ' pxt-custom-photo--percent' : '');
             $fallback_attr = $photo_auto_color ? \PlugixaTestimonial\Core\AvatarColor::style_attribute((string) $testimonial['client_name']) : '';
             if ($photo_url) {
-                $photo_html = '<div class="' . $photo_classes . '"><img src="' . esc_url($photo_url) . '" alt="' . esc_attr($testimonial['client_name']) . '" /></div>';
+                $photo_html = '<div class="' . $photo_classes . '"><img src="' . esc_url($photo_url) . '" alt="' . esc_attr($testimonial['client_name']) . '" width="' . esc_attr($photo_dim) . '" height="' . esc_attr($photo_dim) . '" loading="lazy" decoding="async" /></div>';
             } elseif ($photo_fallback_mode === 'initials') {
                 $words = explode(' ', trim($testimonial['client_name']));
                 $init = '';

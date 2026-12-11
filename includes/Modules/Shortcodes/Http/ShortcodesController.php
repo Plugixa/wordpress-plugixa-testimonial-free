@@ -39,6 +39,7 @@ class ShortcodesController extends RestController {
             'showQuoteIcon' => true,
             'showCustomFields' => true,
         ],
+        'darkMode' => 'from_view',
         'schema' => true,
     ];
 

@@ -2,9 +2,9 @@
 Contributors: zakaria04, freemius
 Tags: testimonials, customer reviews, star ratings, reviews, social proof
 Requires at least: 6.5
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.2
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -217,6 +217,15 @@ Privacy policy: https://policies.google.com/privacy
 
 == Changelog ==
 
+= 1.2.1 =
+* New: dark mode can follow the display's own setting or the site theme automatically (the new Auto option on a shortcode); Light and Dark still force one look
+* Fixed: page numbers, Load More and infinite scroll now work on a shortcode written with parameters instead of a saved shortcode ID, and accept loadmore and infinite as style names
+* Fixed: a shortcode no longer drops the Show/Hide options of the display it uses
+* Fixed: the category attribute accepts category slugs as well as names
+* Improved: testimonial photos load lazily and carry their size, so the page does not jump while they load
+* Improved: the category and rating filter dropdowns have labels for screen readers
+* Tested with WordPress 7.2
+
 = 1.2.0 =
 * Changed: the slider and masonry layouts, video testimonials, custom fields, CSV and JSON import and export, the submission form with reCAPTCHA, testimonial requests, email notifications, the Elementor widget, the block and the WooCommerce product tab are now part of Pro
 * Changed: a display saved with the slider or masonry layout shows as a grid in the free plugin
@@ -246,6 +255,9 @@ Privacy policy: https://policies.google.com/privacy
 * Multilingual support via Polylang and WPML
 
 == Upgrade Notice ==
+
+= 1.2.1 =
+Dark mode can now follow your theme automatically, and paging works on shortcodes written with parameters.
 
 = 1.2.0 =
 Several features move to Pro: slider and masonry layouts, video, custom fields, import and export, the submission form, requests, notifications and the Elementor, block and WooCommerce integrations. Slider and masonry displays fall back to a grid. No data is deleted.

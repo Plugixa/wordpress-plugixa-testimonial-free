@@ -89,7 +89,18 @@ class FrontendApi extends RestController {
                 'methods'             => 'GET',
                 'callback'            => [$this, 'get_testimonials_page'],
                 'permission_callback' => '__return_true',
-                'args'                => $collection_args,
+                'args'                => array_merge($collection_args, [
+                    'view_id'          => ['type' => 'integer', 'default' => 0, 'minimum' => 0, 'sanitize_callback' => 'absint'],
+                    'categories'       => ['type' => 'string', 'default' => '', 'sanitize_callback' => 'sanitize_text_field'],
+                    'limit'            => ['type' => 'integer', 'default' => -1, 'sanitize_callback' => static fn($v): int => (int) $v],
+                    'orderby'          => ['type' => 'string', 'default' => 'display_order', 'sanitize_callback' => 'sanitize_key'],
+                    'order'            => ['type' => 'string', 'default' => 'ASC', 'sanitize_callback' => 'sanitize_key'],
+                    'featured_only'    => ['type' => 'boolean', 'default' => false],
+                    'min_rating'       => ['type' => 'integer', 'default' => 0, 'minimum' => 0, 'maximum' => 5, 'sanitize_callback' => 'absint'],
+                    'pagination_style' => ['type' => 'string', 'default' => '', 'sanitize_callback' => 'sanitize_key'],
+                    'alignment'        => ['type' => 'string', 'default' => '', 'sanitize_callback' => 'sanitize_key'],
+                    'load_more_label'  => ['type' => 'string', 'default' => '', 'sanitize_callback' => 'sanitize_text_field'],
+                ]),
             ],
         ]);
 
@@ -311,8 +322,38 @@ class FrontendApi extends RestController {
         $page = max(1, (int) $request->get_param('page'));
         $per_page = max(1, min(100, (int) $request->get_param('per_page')));
 
-        // Load shortcode + view config
+        // Load shortcode + view config (or direct-shortcode query parameters when shortcode_id === 0)
         $config = $this->get_shortcode_config($shortcode_id);
+        if ($shortcode_id === 0) {
+            if ((int) $request->get_param('view_id') > 0) {
+                $config['view_id'] = (int) $request->get_param('view_id');
+            }
+            $cats_param = trim((string) $request->get_param('categories'));
+            if ($cats_param !== '') {
+                $config['categories'] = array_values(array_filter(array_map('absint', explode(',', $cats_param))));
+            }
+            if ($request->has_param('limit')) {
+                $config['limit'] = (int) $request->get_param('limit');
+            }
+            if ($request->get_param('orderby')) {
+                $config['orderby'] = sanitize_key((string) $request->get_param('orderby'));
+            }
+            if ($request->get_param('order')) {
+                $config['order'] = strtoupper((string) $request->get_param('order')) === 'DESC' ? 'DESC' : 'ASC';
+            }
+            if ($request->get_param('featured_only')) {
+                $config['featured_only'] = true;
+            }
+            if ((int) $request->get_param('min_rating') > 0) {
+                $config['min_rating'] = (int) $request->get_param('min_rating');
+            }
+            if ($request->get_param('pagination_style')) {
+                $config['paginationStyle'] = Shortcodes::normalize_pagination_style((string) $request->get_param('pagination_style'));
+            }
+            if ($request->get_param('load_more_label')) {
+                $config['loadMoreLabel'] = sanitize_text_field((string) $request->get_param('load_more_label'));
+            }
+        }
         $view_config = [];
 
         $views_table = $wpdb->prefix . 'plugixatestimonial_views';
@@ -342,27 +383,15 @@ class FrontendApi extends RestController {
             }
         }
 
-        // Resolve display settings
+        // Resolve display settings (View flags survive unless shortcode overrides them)
         $display_defaults = [
             'showPhoto' => true, 'showRating' => true, 'showRole' => true,
             'showCompany' => true, 'showDate' => true, 'showWebsite' => false, 'showQuoteIcon' => true,
             'showCustomFields' => true, 'showVideo' => true,
         ];
-        $view_config['display'] = array_merge($display_defaults, $config['display'] ?? $display_defaults);
-
-        // Resolve dark mode for AJAX-rendered cards
-        $dark_mode_setting = $config['darkMode'] ?? 'disabled';
-        if ($dark_mode_setting === 'enabled') {
-            $view_dark_mode = $view_config['darkMode'] ?? [];
-            $dark_defaults = [
-                'cardBg' => '#1d2327', 'textColor' => '#e0e0e0', 'nameColor' => '#ffffff',
-                'roleColor' => '#9ca3af', 'starColor' => '#f59e0b', 'starEmptyColor' => '#4b5563',
-                'borderColor' => '#404040', 'quoteColor' => '#4b5563',
-            ];
-            $dm = array_merge($dark_defaults, $view_dark_mode);
-            unset($dm['containerBg'], $dm['enabled']);
-            $view_config['colors'] = $dm;
-        }
+        $view_display = is_array($view_config['display'] ?? null) ? $view_config['display'] : [];
+        $shortcode_display = is_array($config['display'] ?? null) ? $config['display'] : [];
+        $view_config['display'] = array_merge($display_defaults, $view_display, $shortcode_display);
 
         // Get all testimonials matching filters
         $shortcodes = new \PlugixaTestimonial\Modules\Frontend\Shortcodes();
@@ -513,8 +542,13 @@ class FrontendApi extends RestController {
 
         // Render pagination HTML
         $pagination_config = $view_config['pagination'] ?? [];
-        $pagination_style = $config['paginationStyle'] ?? ($pagination_config['style'] ?? 'numbers');
-        $alignment = $pagination_config['alignment'] ?? 'center';
+        $pagination_style = Shortcodes::normalize_pagination_style(
+            (string) ($config['paginationStyle'] ?? ($pagination_config['style'] ?? 'numbers'))
+        );
+        $alignment = sanitize_key((string) ($request->get_param('alignment') ?: ($pagination_config['alignment'] ?? 'center')));
+        if (!in_array($alignment, ['left', 'center', 'right'], true)) {
+            $alignment = 'center';
+        }
         $load_more_label = $config['loadMoreLabel'] ?? 'Load More';
 
         $pagination_html = '';
